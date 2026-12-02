@@ -36,6 +36,26 @@ async function vspomnit(){
   }catch(e){return null;}
 }
 window.__vyjti=async()=>{await bdClear();window.__D=null;location.reload();};
+// «Деньги» не слетают при перезагрузке (02.12: введённый PIN действует, пока человек работает).
+// Телефон перезагружает страницу, когда переключаются в другое приложение, — PIN терялся. Теперь PIN хранится так же,
+// как запомненный пароль: зашифрован неизвлекаемым ключом устройства. Действует, пока человек работает:
+// 30 минут без действий — снова PIN. «Выйти» стирает.
+const DMIN=30;
+async function dengiZap(login,pin){
+  try{const kl=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const ct=await crypto.subtle.encrypt({name:'AES-GCM',iv},kl,new TextEncoder().encode(pin));
+    await bdPut('d',{kl,iv,ct,login,t:Date.now()});}catch(e){}
+}
+async function dengiVspomnit(login){
+  try{const d=await bdGet('d');if(!d||d.login!==login)return null;
+    if(Date.now()-d.t>DMIN*60000){await bdPut('d',null);return null;}
+    return new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:d.iv},d.kl,d.ct));
+  }catch(e){return null;}
+}
+let dT=0;
+async function dengiZhiv(sejchas){const n=Date.now();if(!sejchas&&n-dT<60000)return;dT=n;
+  try{const d=await bdGet('d');if(d){d.t=n;await bdPut('d',d);}}catch(e){}}
 // замок при бездействии: 30 минут без действий — данные стираются из памяти, снова вход
 function zamok(){
   const MIN=30;let t;
@@ -47,12 +67,16 @@ async function vojti(login,parol,zap){
     const P=await otkryt(login,parol);
     if(zap===true)await zapomnit(login.trim().toLowerCase(),parol);
     // «Деньги» (К14): отдельный файл, ключ = пароль + PIN. Пароль остаётся только в памяти этой вкладки до выхода/замка.
-    let popytok=0;
+    let popytok=0;const lg=login.trim().toLowerCase();
     window.__dengi=async pin=>{
       if(popytok>=5)throw new Error('zamok');
-      try{return await otkryt(login,parol+'|'+pin,'dengi');}
-      catch(x){popytok++;if(popytok>=5)setTimeout(()=>{window.__D=null;location.reload();},1500);throw new Error(popytok>=5?'zamok':'pin');}
+      try{const F=await otkryt(login,parol+'|'+pin,'dengi');await dengiZap(lg,pin);return F;}
+      catch(x){popytok++;if(popytok>=5){await bdPut('d',null);setTimeout(()=>{window.__D=null;location.reload();},1500);}throw new Error(popytok>=5?'zamok':'pin');}
     };
+    window.__dengiAvto=async()=>{const pin=await dengiVspomnit(lg);if(!pin)return null;
+      try{return await otkryt(login,parol+'|'+pin,'dengi');}catch(x){await bdPut('d',null);return null;}};
+    ['pointerdown','keydown','scroll','touchstart'].forEach(e=>addEventListener(e,()=>dengiZhiv(),{passive:true}));
+    document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')dengiZhiv(true);});
     window.__D=P.D;
     $('vhod').remove();$('prilozhenie').hidden=false;
     const u=URL.createObjectURL(new Blob([P.APP],{type:'text/javascript'}));
